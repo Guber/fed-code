@@ -15,6 +15,7 @@ import pickle
 import torch
 
 from fl_compression.codeword_stats import compute_codeword_box_stats
+from fl_compression.quant import get_quant_spec, quantize_tensor_fixed_scale, quantize_tensor_symmetric
 from fl_compression.registry import CompressionMethod, register
 
 # NOTE:
@@ -122,23 +123,42 @@ def _unpack_int4(packed: bytes, numel: int, shape: torch.Size) -> torch.Tensor:
 class QuantizationMethod(CompressionMethod):
     name = "quantization"
 
-    def __init__(self, bits: int = 8, **kwargs: Any):
-        if bits not in (4, 8, 16, 32):
-            raise ValueError(f"Unsupported quantization bits: {bits}")
-        self.bits = bits
+    def __init__(
+        self,
+        num_bits: int = 8,
+        bits: int | None = None,
+        delta_mode: bool = False,
+        delta_scale: float = 0.02,
+        **kwargs: Any,
+    ):
+        # Support both num_bits (new) and bits (legacy alias)
+        actual_bits = bits if bits is not None else num_bits
+        if actual_bits not in (4, 8, 16, 32):
+            raise ValueError(f"Unsupported quantization bits: {actual_bits}")
+        self.bits = int(actual_bits)
+        self.delta_mode = bool(delta_mode)
+        self.delta_scale = float(delta_scale)
 
     def compress(self, d: Dict[str, torch.Tensor]) -> bytes:
         """
         Returns a pickled wrapper dict containing:
           - method, bits
+          - delta_mode: whether fixed-scale delta quantization was used
           - meta: codeword stats (based on transmitted bitwidth)
           - data: dict per tensor with scale + representation
         """
-        payload_data: Dict[str, Dict[str, Union[float, int, Tuple[int, ...], bytes]]] = {}
+        payload_data: Dict[str, Any] = {}
         cw_bits = []
 
+        spec = get_quant_spec(self.bits)
+
         for k, v in d.items():
-            q, scale = _quantize_symmetric(v, self.bits)
+            if self.delta_mode:
+                # Fixed-scale quantization (delta mode)
+                q, scale = quantize_tensor_fixed_scale(v, spec, self.delta_scale)
+            else:
+                # Per-tensor symmetric quantization (default)
+                q, scale = quantize_tensor_symmetric(v, spec)
             cw_bits.extend([self.bits] * q.numel())
 
             if self.bits == 4:
@@ -164,6 +184,7 @@ class QuantizationMethod(CompressionMethod):
             "method": self.name,
             "meta": stats,
             "bits": int(self.bits),
+            "delta_mode": self.delta_mode,
             "data": payload_data,
         }
         return pickle.dumps(wrapper, protocol=pickle.HIGHEST_PROTOCOL)
@@ -176,7 +197,6 @@ class QuantizationMethod(CompressionMethod):
             return obj
 
         bits = int(obj.get("bits", self.bits))
-        qmax = _qmax(bits)
 
         payload_data = obj["data"]
         out: Dict[str, torch.Tensor] = {}
@@ -195,6 +215,6 @@ class QuantizationMethod(CompressionMethod):
             if scale == 0.0:
                 out[k] = torch.zeros_like(q, dtype=torch.float32)
             else:
-                out[k] = (q / float(qmax)) * float(scale)
+                out[k] = q.to(torch.float32) * float(scale)
 
         return out

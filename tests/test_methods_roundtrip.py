@@ -36,8 +36,8 @@ def test_method_roundtrip_exact(name, kwargs, exact):
     ("elias_delta", {"num_bits": 8, "delta_mode": False}, 0.10),
     ("golomb_rice", {"num_bits": 8, "k": 4, "delta_mode": False}, 0.10),
     ("adaptive_golomb_rice", {"num_bits": 8}, 0.10),
-    ("leb128", {"num_bits": 8, "delta_mode": False, "k": 7}, 0.10),
-    ("adaptive_leb128", {"num_bits": 8, "delta_mode": False}, 0.10),  # ← ADD THIS
+    ("leb2k", {"num_bits": 8, "delta_mode": False, "k": 7}, 0.10),
+    ("adaptive_leb2k", {"num_bits": 8, "delta_mode": False}, 0.10),
     ("huffman", {"num_bits": 8, "delta_mode": False}, 0.10),
     ("adaptive_exp_golomb", {"num_bits": 8, "delta_mode": False}, 0.10),
     ("exp_golomb", {"num_bits": 8, "delta_mode": False, "k": 0}, 0.10),
@@ -62,15 +62,15 @@ def test_method_roundtrip_approx(name, kwargs, atol):
 
 def test_payload_nonempty_for_nonempty_sd():
     sd = _make_state_dict()
-    for name in ["baseline", "quantization", "elias_gamma", "leb128", "adaptive_leb128",  "adaptive_exp_golomb"]:
+    for name in ["baseline", "quantization", "elias_gamma", "leb2k", "adaptive_leb2k",  "adaptive_exp_golomb"]:
         m = get_compression_method(name, num_bits=8) if name != "baseline" else get_compression_method(name)
         payload = m.compress(sd)
         assert isinstance(payload, (bytes, bytearray))
         assert len(payload) > 0
 
-def test_adaptive_leb128_deterministic_payload_selection():
+def test_adaptive_leb2k_deterministic_payload_selection():
     sd = _make_state_dict(seed=123)
-    m = get_compression_method("adaptive_leb128", num_bits=8)
+    m = get_compression_method("adaptive_leb2k", num_bits=8)
 
     p1 = m.compress(sd)
     p2 = m.compress(sd)

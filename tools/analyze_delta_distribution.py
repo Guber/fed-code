@@ -66,6 +66,16 @@ def _safe_mkdir(p: Path) -> None:
     p.mkdir(parents=True, exist_ok=True)
 
 
+def _safe_filename_part(value: object) -> str:
+    """Return a filesystem-friendly filename component for dataset/run labels."""
+    text = str(value)
+    # Windows does not allow these characters in filenames. Also keeps outputs
+    # consistent for dataset names like "leaf:femnist".
+    for ch in '<>:"/\\|?*':
+        text = text.replace(ch, '_')
+    return text
+
+
 def _utc_stamp() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d_%H-%M-%S")
 
@@ -158,6 +168,11 @@ def _filter_artifacts(
     arts: List[DeltaArtifact],
     datasets: Sequence[str],
     delta_scale: Optional[float],
+    *,
+    num_bits: Optional[int] = None,
+    run_name_contains: Optional[str] = None,
+    run_from: Optional[str] = None,
+    run_to: Optional[str] = None,
 ) -> List[DeltaArtifact]:
     ds_set = {d.lower() for d in datasets}
     out: List[DeltaArtifact] = []
@@ -171,6 +186,14 @@ def _filter_artifacts(
         if ut and ut != "delta":
             continue
 
+        if num_bits is not None:
+            try:
+                nb = int(m.get("num_bits", -1))
+            except Exception:
+                nb = -1
+            if nb != int(num_bits):
+                continue
+
         if delta_scale is not None:
             # NOTE: older runs may store "delta_scale_used_last" instead of "delta_scale"
             ds_meta = m.get("delta_scale", None)
@@ -183,6 +206,26 @@ def _filter_artifacts(
                 ds_meta_f = None
 
             if ds_meta_f is None or abs(ds_meta_f - float(delta_scale)) > 1e-12:
+                continue
+
+        # --- Run name / timestamp filtering ---
+        run_name = a.run_dir.name
+
+        if run_name_contains is not None:
+            if run_name_contains.lower() not in run_name.lower():
+                continue
+
+        # Extract timestamp prefix (first 19 chars: YYYY-MM-DD_HH-MM-SS)
+        ts = run_name[:19] if len(run_name) >= 19 else run_name
+
+        if run_from is not None:
+            if ts < run_from:
+                continue
+
+        if run_to is not None:
+            # Pad to 19 chars so e.g. "2026-05-06" compares as "2026-05-06_00-00-00"
+            to_ts = run_to if len(run_to) >= 19 else run_to.ljust(19, "0")[:19]
+            if ts > to_ts:
                 continue
 
         out.append(a)
@@ -417,7 +460,7 @@ def _coder_specs(
         def _make_varint(p_local: int, byte_aligned_local: bool) -> CoderLenFn:
             return lambda u: int(varint_codeword_bits(int(u), int(p_local), bool(byte_aligned_local)))
 
-        specs.append(("leb128", f"p={p_i}", _make_varint(p_i, byte_aligned)))
+        specs.append(("leb2k", f"p={p_i}", _make_varint(p_i, byte_aligned)))
 
     return specs
 
@@ -440,8 +483,15 @@ def _plot_pmf_overlay(
     skip_u0: bool,
     xlim: Optional[int],
 ) -> None:
+    """
+    Plot PMF curves on a log y-axis without drawing fake epsilon floors.
+
+    Previous version used np.maximum(pmf, 1e-15), which made every zero-probability
+    bin appear as an artificial horizontal line near 1e-15. That is visually ugly
+    and misleading. This version masks zero bins and only plots actual positive
+    probability mass.
+    """
     bins_u = np.asarray(bins_u, dtype=np.int64)
-    eps = 1e-15
 
     start_idx = 1 if skip_u0 else 0
     end_idx = bins_u.size
@@ -453,29 +503,53 @@ def _plot_pmf_overlay(
 
     x = bins_u[start_idx:end_idx]
 
-    plt.figure()
-    plt.plot(x, np.maximum(pmf_emp[start_idx:end_idx], eps), label="empirical")
-    plt.plot(x, np.maximum(pmf_lap[start_idx:end_idx], eps), label="laplace")
+    # For 1e6 samples, the smallest real nonzero probability is 1e-6.
+    # Keeping the lower bound here removes the useless empty region below 1e-6.
+    y_floor = 1e-6
+    y_top = 1.05
+
+    plt.figure(figsize=(10, 6))
+
+    def _plot_positive(y_full: np.ndarray, label: str) -> None:
+        y = np.asarray(y_full[start_idx:end_idx], dtype=np.float64)
+        mask = np.isfinite(y) & (y > 0.0)
+        if not np.any(mask):
+            return
+
+        # Markers help in tail plots, but make the full 0..u_max plot too busy.
+        if xlim is None:
+            plt.plot(x[mask], y[mask], linewidth=1.4, label=label)
+        else:
+            plt.plot(x[mask], y[mask], marker=".", markersize=4, linewidth=1.3, label=label)
+
+    _plot_positive(pmf_emp, "empirical")
+    _plot_positive(pmf_lap, "laplace")
     if pmf_gau is not None:
-        plt.plot(x, np.maximum(pmf_gau[start_idx:end_idx], eps), label="gaussian")
+        _plot_positive(pmf_gau, "gaussian")
     if pmf_zil is not None:
-        plt.plot(x, np.maximum(pmf_zil[start_idx:end_idx], eps), label="zero-inflated laplace")
+        _plot_positive(pmf_zil, "zero-inflated laplace")
 
     plt.yscale("log")
+    plt.ylim(bottom=y_floor, top=y_top)
+
+    if xlim is not None:
+        plt.xlim(left=start_idx, right=int(xlim))
+
     xlabel = f"u (0..{u_max} + overflow)"
     if skip_u0:
         xlabel += " (excluding u=0)"
     plt.xlabel(xlabel)
-    plt.ylabel("PMF (log scale)")
+    plt.ylabel("PMF = P(U = u) (log scale)")
 
     title = f"Quantized delta PMF (u) | {dataset} | {title_extra}"
     if xlim is not None:
         title += f" | xlim={int(xlim)}"
     plt.title(title)
 
+    plt.grid(True, which="both", axis="y", alpha=0.25)
     plt.legend()
     plt.tight_layout()
-    plt.savefig(out_path, dpi=160)
+    plt.savefig(out_path, dpi=180)
     plt.close()
 
 
@@ -552,13 +626,14 @@ def _plot_expected_bits_bars(
     x = np.arange(len(labels))
     width = 0.8 / max(1, len(dists))
 
-    plt.figure(figsize=(max(10, len(labels) * 0.8), 5))
+    plt.figure(figsize=(max(12, len(labels) * 0.95), 5.8))
     for i, dist in enumerate(dists):
         offset = (i - (len(dists) - 1) / 2.0) * width
         plt.bar(x + offset, values[dist], width=width, label=dist)
 
-    plt.xticks(x, labels, rotation=0)
+    plt.xticks(x, labels, rotation=30, ha="right")
     plt.ylabel("expected bits / symbol")
+    plt.grid(True, axis="y", alpha=0.25)
     plt.title(f"Expected code length under PMFs | {dataset} | {title_extra}")
     plt.legend()
     plt.tight_layout()
@@ -622,6 +697,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     ap.add_argument("--datasets", nargs="+", default=["mnist", "cifar10"], help="Datasets to include (default: mnist cifar10)")
     ap.add_argument("--delta_scale", type=float, default=None, help="Filter by delta_scale (exact match). If omitted, uses meta per dataset.")
+    ap.add_argument("--num_bits", type=int, default=None, help="Filter by quantization bit width (e.g. 8 or 16).")
     ap.add_argument("--seed", type=int, default=0, help="Seed (default: 0)")
 
     ap.add_argument("--max_u_samples", type=int, default=1_000_000, help="Max u samples to use (default: 1e6)")
@@ -641,6 +717,10 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--tail_xlim", type=int, default=64, help="Tail zoom x-limit for u-PMF (default: 64).")
     ap.add_argument("--no_tail_plots", action="store_true", help="Disable tail zoom u-PMF plots.")
 
+    ap.add_argument("--run_name_contains", type=str, default=None, help="Only include runs whose directory name contains this substring.")
+    ap.add_argument("--run_from", type=str, default=None, help="Only include runs with timestamp >= this (YYYY-MM-DD_HH-MM-SS or YYYY-MM-DD).")
+    ap.add_argument("--run_to", type=str, default=None, help="Only include runs with timestamp <= this (YYYY-MM-DD_HH-MM-SS or YYYY-MM-DD).")
+
     return ap
 
 
@@ -657,7 +737,15 @@ def main() -> None:
     if not all_arts:
         raise SystemExit(f"No delta artifacts found under {runs_dir}. Did you run with --collect_deltas?")
 
-    arts = _filter_artifacts(all_arts, datasets=args.datasets, delta_scale=args.delta_scale)
+    arts = _filter_artifacts(
+        all_arts,
+        datasets=args.datasets,
+        delta_scale=args.delta_scale,
+        num_bits=args.num_bits,
+        run_name_contains=args.run_name_contains,
+        run_from=args.run_from,
+        run_to=args.run_to,
+    )
     if not arts:
         raise SystemExit("No matching delta artifacts after filtering (dataset/delta_scale).")
 
@@ -675,6 +763,8 @@ def main() -> None:
     entropy_summary_rows: List[Dict[str, object]] = []
 
     for ds, ds_arts in by_ds.items():
+        ds_file = _safe_filename_part(ds)
+
         u_emp, x_emp, meta = _concat_samples(
             ds_arts,
             max_u=int(args.max_u_samples) if args.max_u_samples else None,
@@ -764,7 +854,7 @@ def main() -> None:
             p0_zil = float(pmf_zil[0])
 
         # --- Plots ---
-        pmf_path = out_dir / f"u_pmf_empirical_vs_laplace_gauss_{ds}.png"
+        pmf_path = out_dir / f"u_pmf_empirical_vs_laplace_gauss_{ds_file}.png"
         _plot_pmf_overlay(
             out_path=pmf_path,
             dataset=ds,
@@ -783,7 +873,7 @@ def main() -> None:
         if not args.no_tail_plots:
             tail_xlim = int(args.tail_xlim)
 
-            pmf_tail = out_dir / f"u_pmf_tail_u0to{tail_xlim}_{ds}.png"
+            pmf_tail = out_dir / f"u_pmf_tail_u0to{tail_xlim}_{ds_file}.png"
             _plot_pmf_overlay(
                 out_path=pmf_tail,
                 dataset=ds,
@@ -799,7 +889,7 @@ def main() -> None:
             )
             print(f"[saved] {pmf_tail}")
 
-            pmf_tail_nz = out_dir / f"u_pmf_tail_no_u0_u1to{tail_xlim}_{ds}.png"
+            pmf_tail_nz = out_dir / f"u_pmf_tail_no_u0_u1to{tail_xlim}_{ds_file}.png"
             _plot_pmf_overlay(
                 out_path=pmf_tail_nz,
                 dataset=ds,
@@ -816,7 +906,7 @@ def main() -> None:
             print(f"[saved] {pmf_tail_nz}")
 
         if (not args.no_x_hist) and (x_emp is not None) and (x_emp.size > 0):
-            xhist_path = out_dir / f"x_hist_fit_{ds}.png"
+            xhist_path = out_dir / f"x_hist_fit_{ds_file}.png"
             _plot_x_hist_with_fits(
                 out_path=xhist_path,
                 dataset=ds,
@@ -859,7 +949,7 @@ def main() -> None:
 
         expected_bits_rows.extend(rows_ds)
 
-        bits_plot_path = out_dir / f"expected_bits_{ds}.png"
+        bits_plot_path = out_dir / f"expected_bits_{ds_file}.png"
         dists_for_plot = ["empirical", "laplace", "gaussian"] + (["zil"] if "zil" in dist_map else [])
         _plot_expected_bits_bars(
             out_path=bits_plot_path,

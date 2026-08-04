@@ -13,9 +13,9 @@ from .elias_gamma_method import EliasGammaMethod  # noqa: F401
 from .elias_delta_method import EliasDeltaMethod  # noqa: F401
 from .golomb_rice_method import GolombRiceMethod  # noqa: F401
 from .adaptive_golomb_rice_method import AdaptiveGolombRiceMethod  # noqa: F401
-from .leb128_method import Leb128Method  # noqa: F401
 from .exp_golomb_method import ExpGolombMethod  # noqa: F401
 from .adaptive_exp_golomb_method import AdaptiveExpGolombMethod  # noqa: F401
 from .huffman_method import HuffmanMethod  # noqa: F401
 from .lzma_wrap_method import LzmaMethod  # noqa: F401
-from .adaptive_leb128_method import AdaptiveLeb128Method  # noqa: F401
+from .leb2k_method import Leb2kMethod  # noqa: F401
+from .adaptive_leb2k_method import AdaptiveLeb2kMethod  # noqa: F401

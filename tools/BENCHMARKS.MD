@@ -1,4 +1,4 @@
-# BENCHMARKS
+BENCHMARKS
 
 This repository includes two complementary performance measurement tracks:
 

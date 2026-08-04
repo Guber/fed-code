@@ -6,7 +6,7 @@ from fl_compression.coders.elias import elias_gamma_write, elias_gamma_read, eli
 from fl_compression.coders.exp_golomb import exp_golomb_write, exp_golomb_read, exp_golomb_codeword_bits
 from fl_compression.coders.golomb_rice import golomb_rice_write, golomb_rice_read
 from fl_compression.coders.varint import leb128_encode_unsigned, leb128_decode_unsigned, varint_encode_unsigned, \
-    varint_encode_unsigned_stream, varint_decode_unsigned_stream, varint_codeword_bits
+    varint_encode_unsigned_exact, varint_encode_unsigned_stream, varint_decode_unsigned_stream, varint_codeword_bits
 
 
 def gamma_bits_theory(x: int) -> int:
@@ -135,13 +135,6 @@ def test_varint_stream_roundtrip(values, payload_bits, byte_aligned):
 ])
 @pytest.mark.parametrize("u", [0,1,2,3,4,5,7,8,15,16,31,32,127,128,1024,4096,999999])
 def test_varint_codeword_bits_matches_measured(u, payload_bits, byte_aligned):
-    blob = varint_encode_unsigned(u, payload_bits=payload_bits, byte_aligned=byte_aligned)
-    # In byte-aligned mode, exact bits is len(bytes)*8.
-    if byte_aligned:
-        measured = len(blob) * 8
-    else:
-        # bit-packed: measure using BitWriter-like logic indirectly:
-        # We can compute theoretical directly via helper; and for measured, we rely on the helper equality
-        # being used in the viz script. Here we at least assert helper is >0 and consistent.
-        measured = varint_codeword_bits(u, payload_bits, byte_aligned=False)
-    assert varint_codeword_bits(u, payload_bits, byte_aligned) == measured
+    blob, measured_bits = varint_encode_unsigned_exact(u, payload_bits=payload_bits, byte_aligned=byte_aligned)
+    expected_bits = varint_codeword_bits(u, payload_bits, byte_aligned)
+    assert measured_bits == expected_bits, f"measured={measured_bits}, expected={expected_bits}"

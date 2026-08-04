@@ -5,8 +5,10 @@ from typing import Callable, Dict, List, Set
 
 import torch.nn as nn
 
-from .mnist import ImprovedNN, CNN_MNIST
+from .mnist import ImprovedNN, CNN_MNIST, CNN_FEMNIST
 from .cifar import VGG
+from .shakespeare import StackedLSTMShakespeare
+from .sent140 import StackedLSTMSent140, BagOfWordsLogReg
 
 
 @dataclass(frozen=True)
@@ -17,7 +19,6 @@ class ModelSpec:
     description: str
 
 
-# ---- Registry ----
 _REGISTRY: Dict[str, ModelSpec] = {
     # MNIST
     "improved_mlp": ModelSpec(
@@ -31,6 +32,36 @@ _REGISTRY: Dict[str, ModelSpec] = {
         datasets={"mnist"},
         factory=lambda: CNN_MNIST(),
         description="Simple CNN for MNIST (1x28x28).",
+    ),
+
+    # LEAF / FEMNIST
+    "cnn_femnist": ModelSpec(
+        id="cnn_femnist",
+        datasets={"leaf:femnist"},
+        factory=lambda: CNN_FEMNIST(),
+        description="Simple CNN for LEAF FEMNIST (1x28x28, 62 classes). Default for LEAF FEMNIST.",
+    ),
+
+    # LEAF / Shakespeare
+    "stacked_lstm_shakespeare": ModelSpec(
+        id="stacked_lstm_shakespeare",
+        datasets={"leaf:shakespeare"},
+        factory=lambda: StackedLSTMShakespeare(),
+        description="Stacked LSTM for Shakespeare next-character prediction (80 classes). Default for LEAF Shakespeare.",
+    ),
+
+    # LEAF / sent140
+    "stacked_lstm_sent140": ModelSpec(
+        id="stacked_lstm_sent140",
+        datasets={"leaf:sent140"},
+        factory=lambda: StackedLSTMSent140(),
+        description="Stacked LSTM for Twitter sentiment analysis (2 classes). Optional experimental model.",
+    ),
+    "bag_of_words_logreg": ModelSpec(
+        id="bag_of_words_logreg",
+        datasets={"leaf:sent140"},
+        factory=lambda: BagOfWordsLogReg(),
+        description="Bag-of-Words Logistic Regression for LEAF Sent140 (2 classes). Matches LEAF paper: BoW + LR, lr=3e-4. Default for LEAF sent140.",
     ),
 
     # CIFAR10
@@ -70,6 +101,12 @@ def default_model_for_dataset(dataset: str) -> str:
         return "improved_mlp"
     if dataset == "cifar10":
         return "vgg11_gn"
+    if dataset == "leaf:femnist":
+        return "cnn_femnist"
+    if dataset == "leaf:shakespeare":
+        return "stacked_lstm_shakespeare"
+    if dataset == "leaf:sent140":
+        return "bag_of_words_logreg"
     raise ValueError(f"Unknown dataset '{dataset}'. No default model is defined.")
 
 

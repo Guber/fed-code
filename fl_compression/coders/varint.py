@@ -54,6 +54,8 @@ def varint_codeword_bits(u: int, payload_bits: int, byte_aligned: bool) -> int:
         raise ValueError("varint_codeword_bits expects u >= 0")
     if payload_bits <= 0:
         raise ValueError("payload_bits must be >= 1")
+    if byte_aligned and payload_bits != 7:
+        raise ValueError("byte_aligned=True requires payload_bits=7")
 
     # number of payload groups needed
     groups = 1
@@ -63,6 +65,45 @@ def varint_codeword_bits(u: int, payload_bits: int, byte_aligned: bool) -> int:
         x >>= payload_bits
 
     return groups * (8 if byte_aligned else (payload_bits + 1))
+
+
+def varint_encode_unsigned_exact(
+    u: int,
+    payload_bits: int = 7,
+    byte_aligned: bool = True,
+) -> Tuple[bytes, int]:
+    """
+    Encode one unsigned integer and return (payload_bytes, valid_bits).
+
+    - byte_aligned=True with payload_bits=7: classic LEB128, valid_bits is multiple of 8.
+    - byte_aligned=False: bit-packed, valid_bits is exact codeword length in bits.
+    """
+    if u < 0:
+        raise ValueError("varint unsigned expects u >= 0")
+    if payload_bits <= 0 or payload_bits >= 8:
+        raise ValueError("payload_bits must be in [1..7]")
+    if byte_aligned and payload_bits != 7:
+        raise ValueError("byte_aligned=True requires payload_bits=7")
+
+    if byte_aligned:
+        out = leb128_encode_unsigned(u)
+        return out, len(out) * 8
+
+    bw = BitWriter()
+    groups = 0
+    mask = (1 << payload_bits) - 1
+
+    while True:
+        chunk = u & mask
+        u >>= payload_bits
+        cont = 1 if u != 0 else 0
+        bw.write_bits(cont, 1)
+        bw.write_bits(chunk, payload_bits)
+        groups += 1
+        if cont == 0:
+            break
+
+    return bw.finish(), groups * (payload_bits + 1)
 
 
 def varint_encode_unsigned(u: int, payload_bits: int = 7, byte_aligned: bool = True) -> bytes:
@@ -75,22 +116,12 @@ def varint_encode_unsigned(u: int, payload_bits: int = 7, byte_aligned: bool = T
     if u < 0:
         raise ValueError("varint unsigned expects u >= 0")
     if payload_bits <= 0 or payload_bits >= 8:
-        # we allow 1..7 for practical reasons; 7 maps to classic
         raise ValueError("payload_bits must be in [1..7]")
+    if byte_aligned and payload_bits != 7:
+        raise ValueError("byte_aligned=True requires payload_bits=7")
 
-    if payload_bits == 7 and byte_aligned:
-        return leb128_encode_unsigned(u)
-
-    bw = BitWriter()
-    while True:
-        chunk = u & ((1 << payload_bits) - 1)
-        u >>= payload_bits
-        cont = 1 if u != 0 else 0
-        bw.write_bits(cont, 1)
-        bw.write_bits(chunk, payload_bits)
-        if cont == 0:
-            break
-    return bw.finish()
+    data, _ = varint_encode_unsigned_exact(u, payload_bits, byte_aligned)
+    return data
 
 
 def varint_decode_unsigned(data: bytes, offset: int, payload_bits: int = 7, byte_aligned: bool = True) -> Tuple[int, int]:
@@ -102,6 +133,8 @@ def varint_decode_unsigned(data: bytes, offset: int, payload_bits: int = 7, byte
     """
     if payload_bits <= 0 or payload_bits >= 8:
         raise ValueError("payload_bits must be in [1..7]")
+    if byte_aligned and payload_bits != 7:
+        raise ValueError("byte_aligned=True requires payload_bits=7")
 
     if payload_bits == 7 and byte_aligned:
         return leb128_decode_unsigned(data, offset)
@@ -130,6 +163,70 @@ def varint_decode_unsigned(data: bytes, offset: int, payload_bits: int = 7, byte
     bytes_consumed = br._idx  # BitReader advances _idx when it pulls new bytes
     # br._idx counts bytes read from the sliced buffer
     return result, offset + bytes_consumed
+
+
+def varint_decode_unsigned_exact(
+    data: bytes,
+    valid_bits: int,
+    payload_bits: int = 7,
+    byte_aligned: bool = True,
+) -> int:
+    """
+    Decode one unsigned integer from a payload with known valid bit length.
+
+    - byte_aligned=True with payload_bits=7: classic LEB128, data must have valid_bits % 8 == 0.
+    - byte_aligned=False: bit-packed, consumes exactly valid_bits bits.
+    """
+    if payload_bits <= 0 or payload_bits >= 8:
+        raise ValueError("payload_bits must be in [1..7]")
+    if byte_aligned and payload_bits != 7:
+        raise ValueError("byte_aligned=True requires payload_bits=7")
+
+    if byte_aligned:
+        if valid_bits % 8 != 0:
+            raise ValueError("byte_aligned mode requires valid_bits to be a multiple of 8")
+        expected_bytes = valid_bits // 8
+        if len(data) < expected_bytes:
+            raise ValueError("Truncated varint data")
+        value, next_offset = leb128_decode_unsigned(data[:expected_bytes], 0)
+        if next_offset * 8 != valid_bits:
+            raise ValueError("valid_bits does not match LEB128 payload length")
+        return value
+
+    br = BitReader(data)
+    shift = 0
+    result = 0
+    bits_read = 0
+
+    while True:
+        if bits_read + 1 > valid_bits:
+            raise ValueError("Truncated varint data (continuation bit)")
+        cont = br.read_bits(1)
+        if cont is None:
+            raise ValueError("Truncated varint data (continuation bit)")
+        bits_read += 1
+
+        if bits_read + payload_bits > valid_bits:
+            raise ValueError("Truncated varint data (payload chunk)")
+        chunk = br.read_bits(payload_bits)
+        if chunk is None:
+            raise ValueError("Truncated varint data (payload chunk)")
+        bits_read += payload_bits
+
+        result |= (chunk << shift)
+        shift += payload_bits
+
+        if cont == 0:
+            break
+
+        if shift > 4096:
+            raise ValueError("Varint too long / overflow")
+
+    if bits_read != valid_bits:
+        raise ValueError("Extra padding/data present beyond codeword")
+
+    return result
+
 
 def varint_encode_unsigned_stream(
     values: list[int],

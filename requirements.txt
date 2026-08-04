@@ -3,3 +3,5 @@ torchvision
 matplotlib
 numpy
 pytest
+ptflops
+rich

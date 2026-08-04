@@ -390,16 +390,12 @@ def _make_method(method: str, args: argparse.Namespace, update_type: str):
         candidates.append({**kw_common, **kw_exp_golomb})
         candidates.append({**kw_exp_golomb})
         candidates.append({**kw_common})
-    elif m in ("leb128", "adaptive_leb128"):
+    elif m in ("leb2k", "adaptive_leb2k"):
         candidates.append({**kw_common, **kw_leb128})
         candidates.append({**kw_leb128})
         candidates.append({**kw_common})
         candidates.append({**kw_common, **kw_varint})
         candidates.append({**kw_varint})
-    elif m in ("varint", "leb128_varint"):
-        candidates.append({**kw_common, **kw_varint})
-        candidates.append({**kw_varint})
-        candidates.append({**kw_common})
     elif m in ("quantization",):
         candidates.append({**kw_common, **kw_quant})
         candidates.append({**kw_quant})
